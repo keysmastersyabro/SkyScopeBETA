@@ -66,6 +66,6 @@ Every command starts with `/skyscope`. `<code>`, `<uuid>` and `<item>` are value
 | `/skyscope preset balanced` | Apply balanced filter preset |
 | `/skyscope preset aggressive` | Apply aggressive filter preset |
 
-Right Shift: dashboard. B: flip browser. Both bindings can be changed in Minecraft Controls.
+Right Shift: dashboard. B: flip browser. N: open the next queued flip. All three bindings can be changed in Minecraft Controls.
 
 Use `/skyscope instantmedian on` or `/skyscope instantmedian off` (default OFF). With this option enabled, listings below 100,000 coins whose seven-day **item-ID median** exceeds 3,000,000 coins appear before pricing finishes. Variants are pooled in that reference; it is not a resale target. The initial notification shows profit pending and can trigger immediate Auto Buy when your Auto Buy toggle is ON, before pricing confirms profit. A later update shows canonical pricing or its rejection/unresolved reason. Only online delivery is supported, with a 180-second result-tracking window. Ordinary validated flips retain normal filters and purchase controls.

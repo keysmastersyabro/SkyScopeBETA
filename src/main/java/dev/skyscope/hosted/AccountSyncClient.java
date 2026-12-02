@@ -72,7 +72,7 @@ public final class AccountSyncClient implements AutoCloseable {
         var response=http.send(HttpRequest.newBuilder(api("/v1/account/config")).timeout(Duration.ofSeconds(8)).header("Authorization","Bearer "+token).header("X-SkyScope-Version",clientVersion).GET().build(),HttpResponse.BodyHandlers.ofString());
         if(response.statusCode()==401){token="";save();state="REVOKED";return;}if(response.statusCode()!=200)throw new IllegalStateException("sync HTTP "+response.statusCode());
         JsonObject p=GSON.fromJson(response.body(),JsonObject.class).getAsJsonObject("profile");long next=p.get("revision").getAsLong();
-        FlipSettings server=GSON.fromJson(p.get("filters"),FlipSettings.class).validated();
+        FlipSettings server=fromAccountProfile(p.getAsJsonObject("filters"),current.get().validated());
         profile=p.get("name").getAsString();
         // Backend-match mode makes the account profile authoritative. When it is off,
         // leave the local filter file alone and never overwrite the server profile.
@@ -85,12 +85,14 @@ public final class AccountSyncClient implements AutoCloseable {
         // A local edit made since the last sync is the player's latest intent: upload it on top of
         // whatever revision the server has now, instead of letting a newer server copy (or a
         // rejected upload) silently overwrite what they just saved in-game.
+        // First poll after a restart with an unchanged server revision: the local file is the newest copy
+        // (an edit saved shortly before quitting may not have been uploaded yet). Keep it and upload it if it
+        // differs, instead of replacing every local value with the older server copy.
+        if(lastApplied.isBlank()&&next==revision)lastApplied=GSON.toJson(server);
         boolean pendingLocal=!lastApplied.isBlank()&&!local.equals(lastApplied);
         if(pendingLocal){revision=next;push(local);}
         else if(next>revision||lastApplied.isBlank()){
-            FlipSettings applied = next == revision && lastApplied.isBlank()
-                    ? restoreLocalBlacklist(server, current.get().validated()) : server;
-            apply.accept(applied);revision=next;lastApplied=GSON.toJson(server);save();
+            apply.accept(server);revision=next;lastApplied=GSON.toJson(server);save();
         }
         state="SYNCED";lastError="";
     }catch(Exception e){state="RETRYING";lastError=category(e,"sync_failed");}}
@@ -101,6 +103,54 @@ public final class AccountSyncClient implements AutoCloseable {
         // (five seconds) learns the new revision and uploads it again.
         if(response.statusCode()==409){lastError="profile_changed_retrying";return;}if(response.statusCode()!=200)throw new IllegalStateException("push HTTP "+response.statusCode());
         JsonObject p=GSON.fromJson(response.body(),JsonObject.class).getAsJsonObject("profile");revision=p.get("revision").getAsLong();lastApplied=local;save();
+    }
+    /**
+     * Builds the local settings from an account profile. The account API stores only the delivery filters;
+     * mod-only settings (sale fee, queue size, duplicate window, exact matching, high-competition toggle)
+     * are not in it. They used to be read as 0/false, which set the sale fee to 0%, shrank the queue to 5 and
+     * turned both toggles off on every sync. A field missing from the profile now keeps the local value.
+     */
+    static FlipSettings fromAccountProfile(JsonObject p, FlipSettings local) {
+        if (p == null) return local.validated();
+        return new FlipSettings(FlipSettings.CURRENT_VERSION,
+                whole(p, "minimumNetProfit", local.minimumNetProfit()),
+                number(p, "minimumRoiPercent", local.minimumRoiPercent()),
+                whole(p, "maximumPurchasePrice", local.maximumPurchasePrice()),
+                whole(p, "minimumEstimatedWorth", local.minimumEstimatedWorth()),
+                (int) whole(p, "maximumAgeSeconds", local.maximumAgeSeconds()),
+                number(p, "saleFeeRate", local.saleFeeRate()),
+                (int) whole(p, "queueSize", local.queueSize()),
+                (int) whole(p, "duplicateWindowSeconds", local.duplicateWindowSeconds()),
+                (int) whole(p, "perItemCooldownSeconds", local.perItemCooldownSeconds()),
+                (int) whole(p, "minimumConfidencePercent", local.minimumConfidencePercent()),
+                (int) whole(p, "maximumRiskPercent", local.maximumRiskPercent()),
+                (int) whole(p, "minimumSoldSamples", local.minimumSoldSamples()),
+                number(p, "minimumSalesPerDay", local.minimumSalesPerDay()),
+                number(p, "maximumVolatilityPercent", local.maximumVolatilityPercent()),
+                flag(p, "exactMatchingOnly", local.exactMatchingOnly()),
+                flag(p, "blockHighCompetition", local.blockHighCompetition()),
+                words(p, "includeKeywords", local.includeKeywords()),
+                words(p, "excludeKeywords", local.excludeKeywords()),
+                flag(p, "allowActiveMarketBootstrap", local.allowActiveMarketBootstrap()),
+                number(p, "maximumEstimatedSellHours", local.maximumEstimatedSellHours()),
+                words(p, "categories", local.categories()),
+                words(p, "rarities", local.rarities())).validated();
+    }
+    private static boolean has(JsonObject p, String key) { return p.has(key) && p.get(key).isJsonPrimitive(); }
+    private static long whole(JsonObject p, String key, long fallback) {
+        try { return has(p, key) ? Math.round(p.get(key).getAsDouble()) : fallback; } catch (RuntimeException bad) { return fallback; }
+    }
+    private static double number(JsonObject p, String key, double fallback) {
+        try { return has(p, key) ? p.get(key).getAsDouble() : fallback; } catch (RuntimeException bad) { return fallback; }
+    }
+    private static boolean flag(JsonObject p, String key, boolean fallback) {
+        try { return has(p, key) ? p.get(key).getAsBoolean() : fallback; } catch (RuntimeException bad) { return fallback; }
+    }
+    private static java.util.List<String> words(JsonObject p, String key, java.util.List<String> fallback) {
+        if (!p.has(key) || !p.get(key).isJsonArray()) return fallback;
+        java.util.List<String> out = new java.util.ArrayList<>();
+        p.getAsJsonArray(key).forEach(v -> { if (v.isJsonPrimitive()) out.add(v.getAsString()); });
+        return out;
     }
     // A restart must not discard a saved blacklist edit awaiting its next five-second sync.
     // A newer remote revision remains authoritative (including remote removals).
