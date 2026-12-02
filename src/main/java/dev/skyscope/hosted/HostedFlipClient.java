@@ -123,7 +123,7 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
             if(type.equals("instant_median_alert")||type.equals("instant_median_result")){if(InstantMedianAlerts.allowed(protocol,filters.get(),receiveAt))instantMedianAlerts.accept(protocol,receiveAt);return;}
             if("snapshot_timing".equals(type)){try{snapshotTimingConsumer.accept(new SnapshotTiming(protocol.get("predictedPublicationAt").getAsLong(),protocol.get("lastSnapshot").getAsLong(),protocol.get("serverTime").getAsLong(),protocol.get("cadenceMs").getAsLong(),protocol.get("jitterMs").getAsLong(),protocol.get("samples").getAsInt()));}catch(RuntimeException invalid){malformed++;}return;}
             if("hello".equals(type)){state="SUBSCRIBING";latency.resetSequence();}
-            else if("subscribed".equals(type)){state="LIVE";lastError="";applyServerFilters(protocol);}
+            else if("subscribed".equals(type)){state="LIVE";lastError="";}
             else if("error".equals(type)){state="PROTOCOL_ERROR";lastError=protocol.has("code")?protocol.get("code").getAsString():"backend protocol error";}
             else if("filtered".equals(type)){serverRejected=protocol.has("rejectedTotal")?protocol.get("rejectedTotal").getAsLong():serverRejected+1;lastServerRejection=protocol.has("reason")?protocol.get("reason").getAsString():"unknown";rememberServerRejection(protocol,lastServerRejection);}
             else if("replay_complete".equals(type)){replayed+=protocol.has("count")?protocol.get("count").getAsLong():0;lastReplayAt=System.currentTimeMillis();state="LIVE";}
@@ -181,37 +181,16 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
     private void maintain(){try{BackendSettings config=settings.settings();WebSocket current=socket;if(!config.enabled()){reconnectGate.cancel();if(current!=null)current.abort();socket=null;state="DISABLED";return;}if(current==null){if(!reconnectGate.scheduled())connect();return;}if(!connectedEndpoint.equals(config.endpoint())){LOGGER.info("Hosted endpoint changed; reconnecting immediately");forceReconnect();return;}long now=System.currentTimeMillis();pendingDisplay.entrySet().removeIf(entry->now-entry.getValue().receiveAt()>120_000);sellerRowsSeen.entrySet().removeIf(entry->now-entry.getValue()>300_000);if(now-lastMessageAt>45_000){lastError="feed watchdog: no backend message for "+(now-lastMessageAt)+"ms";LOGGER.warn(lastError);current.abort();socket=null;state="RETRYING";retry();return;}String next=subscription();if(!next.equals(lastSubscription)){lastSubscription=next;current.sendText(next,true);state="SUBSCRIBING";LOGGER.info("Hosted feed filters changed; subscription refreshed without reconnecting");}current.sendText(GSON.toJson(Map.of("type","client_status","username",playerName(),"readOnly",true)),true);if(now-lastProtocolPing>=15_000){lastProtocolPing=now;current.sendText(GSON.toJson(Map.of("type","ping","time",now)),true);}}
         catch(Exception error){lastError=root(error);LOGGER.warn("Hosted feed maintenance failed: {}",lastError);}}
     private static String playerName(){try{return Minecraft.getInstance().getUser().getName();}catch(Exception error){return "";}}
-    private void applyServerFilters(JsonObject protocol){
-        if(!settings.settings().matchBackendFilters()||!protocol.has("serverFilters")||!protocol.get("serverFilters").isJsonObject())return;
-        try{
-            FlipSettings local=filters.get().validated(),server=mergeServerFilters(protocol.getAsJsonObject("serverFilters"),local);
-            if(!server.equals(local))serverFilterConsumer.accept(server);
-        }catch(Exception error){LOGGER.warn("Could not apply server filter profile: {}",root(error));}
-    }
-    static FlipSettings mergeServerFilters(JsonObject server,FlipSettings local){
-        // Shared feed acknowledgements are not account-profile revisions. They must not
-        // erase personal exclusions before AccountSyncClient can upload the local edit.
-        // Server exclusions still gate the feed; account changes arrive through account sync.
-        return new FlipSettings(FlipSettings.CURRENT_VERSION,
-                whole(server,"minimumNetProfit",local.minimumNetProfit()),
-                decimal(server,"minimumRoiPercent",local.minimumRoiPercent()),
-                whole(server,"maximumPurchasePrice",0),whole(server,"minimumEstimatedWorth",0),
-                (int)whole(server,"maximumAgeSeconds",local.maximumAgeSeconds()),local.saleFeeRate(),local.queueSize(),
-                local.duplicateWindowSeconds(),(int)whole(server,"perItemCooldownSeconds",0),
-                (int)whole(server,"minimumConfidencePercent",0),(int)whole(server,"maximumRiskPercent",100),
-                (int)whole(server,"minimumSoldSamples",1),decimal(server,"minimumSalesPerDay",0),
-                decimal(server,"maximumVolatilityPercent",1_000),false,false,list(server,"includeKeywords"),
-                local.excludeKeywords(),bool(server,"allowActiveMarketBootstrap",true),
-                decimal(server,"maximumEstimatedSellHours",0),list(server,"categories"),list(server,"rarities")).validated();
-    }
+    // 3.9.19: the "subscribed" echo is no longer applied to the local filters. In backend-match mode the
+    // server answers with its own wide-open delivery profile (confidence 0, risk 100, volatility 10000 ...),
+    // and adopting it reset every MIN CONFIDENCE / MAX RISK / sales / samples / volatility / category /
+    // rarity / toggle the player saved, a few seconds after they pressed Save. The server delivers at
+    // least everything the local filters allow, so the player's own values stay authoritative here;
+    // website profile edits still arrive through AccountSyncClient.
     private static List<String> list(JsonObject value,String key){
         if(!value.has(key)||!value.get(key).isJsonArray())return List.of();
         List<String> result=new ArrayList<>();value.getAsJsonArray(key).forEach(item->{if(item.isJsonPrimitive()&&!item.getAsString().isBlank())result.add(item.getAsString());});return result;
     }
-    private static List<String> union(List<String> left,List<String> right){
-        LinkedHashSet<String> values=new LinkedHashSet<>();if(left!=null)values.addAll(left);if(right!=null)values.addAll(right);return List.copyOf(values);
-    }
-    private static boolean bool(JsonObject value,String key,boolean fallback){return value.has(key)&&value.get(key).isJsonPrimitive()?value.get(key).getAsBoolean():fallback;}
     private synchronized void rememberServerRejection(JsonObject protocol,String reason){
         if(!protocol.has("candidate")||!protocol.get("candidate").isJsonObject())return;
         JsonObject c=protocol.getAsJsonObject("candidate");
