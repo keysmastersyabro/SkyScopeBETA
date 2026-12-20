@@ -15,6 +15,8 @@ public record FlipSettings(int settingsVersion, long minimumNetProfit, double mi
                            boolean allowActiveMarketBootstrap, double maximumEstimatedSellHours,
                            List<String> categories, List<String> rarities) {
     public static final int CURRENT_VERSION = 15;
+    /** The account service stores at most this many entries per list. */
+    public static final int MAXIMUM_LIST = 50;
 
     public static FlipSettings defaults() {
         return new FlipSettings(CURRENT_VERSION, 100_000, 2.0, 0, 0, 120, .02, 75, 600, 0,
@@ -49,6 +51,16 @@ public record FlipSettings(int settingsVersion, long minimumNetProfit, double mi
                 includeKeywords, values, allowActiveMarketBootstrap, maximumEstimatedSellHours, categories, rarities).validated();
     }
 
+    public FlipSettings withIncludeKeywords(List<String> values) { return withLists(values, excludeKeywords); }
+    public FlipSettings withExcludeKeywords(List<String> values) { return withLists(includeKeywords, values); }
+    private FlipSettings withLists(List<String> include, List<String> exclude) {
+        return new FlipSettings(CURRENT_VERSION, minimumNetProfit, minimumRoiPercent, maximumPurchasePrice,
+                minimumEstimatedWorth, maximumAgeSeconds, saleFeeRate, queueSize, duplicateWindowSeconds,
+                perItemCooldownSeconds, minimumConfidencePercent, maximumRiskPercent, minimumSoldSamples,
+                minimumSalesPerDay, maximumVolatilityPercent, exactMatchingOnly, blockHighCompetition,
+                include, exclude, allowActiveMarketBootstrap, maximumEstimatedSellHours, categories, rarities).validated();
+    }
+
     /** Returns a copy with one normalized item identifier removed from the blacklist. */
     public FlipSettings withoutExcludedKeyword(String value) {
         String normalized = value == null ? "" : value.strip().toLowerCase(Locale.ROOT);
@@ -76,6 +88,6 @@ public record FlipSettings(int settingsVersion, long minimumNetProfit, double mi
 
     private static List<String> clean(List<String> values) {
         if (values == null) return List.of();
-        return values.stream().filter(v -> v != null && !v.isBlank()).map(v -> v.strip().toLowerCase(Locale.ROOT)).distinct().limit(50).toList();
+        return values.stream().filter(v -> v != null && !v.isBlank()).map(v -> v.strip().toLowerCase(Locale.ROOT)).distinct().limit(MAXIMUM_LIST).toList();
     }
 }

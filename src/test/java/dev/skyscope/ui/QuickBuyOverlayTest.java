@@ -60,24 +60,14 @@ class QuickBuyOverlayTest {
         assertFalse(confirm.clickable());
     }
 
-    @Test void enlargedHitboxStaysOnScreenAcrossGuiScales() {
-        for (int[] size : new int[][]{{320, 240}, {640, 360}, {854, 480}, {1280, 720}, {1920, 1080}}) {
-            var bounds = QuickBuyOverlay.layout(size[0], size[1], size[0] / 2, size[1] * 3 / 4);
-            assertTrue(bounds.x() >= 0 && bounds.y() >= 0);
-            assertTrue(bounds.x() + bounds.width() <= size[0]);
-            assertTrue(bounds.y() + bounds.height() <= size[1]);
-            assertTrue(bounds.width() >= size[0] - 16);
-            assertTrue(bounds.height() >= Math.min(92, size[1] - 16));
-            assertTrue(bounds.contains(size[0] / 2, bounds.y() + bounds.height() / 2));
+    @Test void theBarStaysOnScreenAndClearOfTheMenuAcrossGuiScales() {
+        for (int[] size : new int[][]{{320, 240}, {427, 240}, {640, 360}, {854, 480}, {1280, 720}, {1920, 1080}}) {
+            var bar = QuickBuyOverlay.layout(size[0], size[1]);
+            assertTrue(bar.x() >= 0 && bar.y() >= 0 && bar.width() >= 200);
+            assertTrue(bar.x() + bar.width() <= size[0] && bar.y() + bar.height() <= size[1]);
+            int firstSlotRow = (size[1] - 222) / 2 + 18;
+            assertTrue(bar.y() + bar.height() <= Math.max(22, firstSlotRow), "covers no slot at " + size[0] + "x" + size[1]);
         }
-    }
-
-    @Test void preferredDoubleClickPositionIsInsideVisibleButtonAfterClamping() {
-        var topLeft = QuickBuyOverlay.layout(854, 480, 0, 0);
-        var bottomRight = QuickBuyOverlay.layout(854, 480, 853, 479);
-        assertTrue(topLeft.x() >= 4 && topLeft.y() >= 4);
-        assertTrue(bottomRight.x() + bottomRight.width() <= 850);
-        assertTrue(bottomRight.y() + bottomRight.height() <= 476);
     }
 
     @Test void onePhysicalClickCannotEmitTwoClicksThroughOverlappingWidgets() {

@@ -2,8 +2,6 @@ package dev.skyscope.ui;
 
 import dev.skyscope.hosted.PlayerApiPreApi;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
@@ -14,25 +12,25 @@ public final class ApiKeyScreen extends Screen {
     private final Screen parent;
     private final PlayerApiPreApi api;
     private final boolean linked;
-    private EditBox input;
+    private Widgets.Field input;
     private String message = "";
     public ApiKeyScreen(Screen parent, PlayerApiPreApi api, boolean linked) {
         super(Component.literal("Hypixel API key"));
         this.parent = parent; this.api = api; this.linked = linked;
     }
+    private int left, top, panelWidth;
     @Override protected void init() {
-        int w = Math.min(340, width - 24), x = (width - w) / 2, y = Math.max(96, height / 2 - 10), q = (w - 18) / 4;
-        input = new EditBox(font, x, y, w, 20, getTitle());
-        input.setMaxLength(128);
-        input.setHint(Component.literal(api.hasKey() ? api.maskedKey() : "Paste your key (Ctrl+V)"));
+        String typed = input == null ? "" : input.getValue();
+        panelWidth = Math.min(400, width - 12); left = (width - panelWidth) / 2; top = Math.max(4, height / 2 - 96);
+        int x = left + 14, w = panelWidth - 28, q = (w - 12) / 4, by = top + 136;
+        input = new Widgets.Field(font, x, top + 110, w, 20, "Hypixel API key", api.hasKey() ? api.maskedKey() : "Paste your key (Ctrl+V)", 128);
         input.addFormatter((text, offset) -> FormattedCharSequence.forward("*".repeat(text.length()), Style.EMPTY));
+        input.setValue(typed);
         addRenderableWidget(input);
-        int by = y + 28;
-        addRenderableWidget(Button.builder(Component.literal("Save"), b -> save()).bounds(x, by, q, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Validate"), b -> validate()).bounds(x + q + 6, by, q, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Remove"), b -> { api.clearKey(); input.setValue(""); message = api.lastMessage(); })
-                .bounds(x + 2 * (q + 6), by, q, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Close"), b -> onClose()).bounds(x + 3 * (q + 6), by, q, 20).build());
+        addRenderableWidget(new Widgets.Push(x, by, q, 18, "Save", Widgets.Style.PRIMARY, this::save));
+        addRenderableWidget(new Widgets.Push(x + q + 4, by, q, 18, "Test", Widgets.Style.PLAIN, this::validate));
+        addRenderableWidget(new Widgets.Push(x + 2 * (q + 4), by, q, 18, "Remove", Widgets.Style.DANGER, () -> { api.clearKey(); input.setValue(""); message = api.lastMessage(); }));
+        addRenderableWidget(new Widgets.Push(x + 3 * (q + 4), by, w - 3 * (q + 4), 18, "Back", Widgets.Style.PLAIN, this::onClose));
         setInitialFocus(input);
     }
     private boolean save() {
@@ -54,15 +52,19 @@ public final class ApiKeyScreen extends Screen {
         }));
     }
     @Override public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-        SkyScopeUi.background(g, width, height);
-        g.centeredText(font, "Hypixel API key (optional)", width / 2, 14, SkyScopeUi.WHITE);
-        g.centeredText(font, "Your own key stays on this computer, encrypted, and is only sent to Hypixel.", width / 2, 32, SkyScopeUi.MUTED);
-        g.centeredText(font, "It finds listings early; the auction IDs go to SkyScope and flips reach everyone.", width / 2, 44, SkyScopeUi.MUTED);
-        g.centeredText(font, "Status: " + api.statusText() + (api.hasKey() ? "  •  " + api.maskedKey() : ""), width / 2, 64, SkyScopeUi.ACCENT);
-        if (!linked) g.centeredText(font, "Link your account first (/skyscope link <code>) so finds can be shared.", width / 2, 78, SkyScopeUi.MUTED);
-        if (!message.isEmpty()) g.centeredText(font, message, width / 2, Math.max(96, height / 2 - 10) + 56, SkyScopeUi.WHITE);
+        SkyScopeUi.bordered(g, left, top, panelWidth, 190, 8, SkyScopeUi.PANEL, SkyScopeUi.LINE);
+        int x = left + 14, w = panelWidth - 28, y = top + 12;
+        g.text(font, "Hypixel API key (optional)", x, y, SkyScopeUi.TEXT, true);
+        y = wrap(g, "Your own key stays on this computer, encrypted, and is only sent to Hypixel. It finds listings early; the auction IDs go to SkyScope and flips reach everyone.", x, y + 16, w, SkyScopeUi.MUTED);
+        y = wrap(g, "Status: " + api.statusText() + (api.hasKey() ? " (" + api.maskedKey() + ")" : ""), x, y + 5, w, SkyScopeUi.SKY);
+        if (!linked) wrap(g, "Link your account first so finds can be shared.", x, y + 2, w, SkyScopeUi.AMBER);
+        if (!message.isEmpty()) wrap(g, message, x, top + 162, w, SkyScopeUi.TEXT);
         super.extractRenderState(g, mouseX, mouseY, delta);
     }
-    @Override public void onClose() { minecraft.gui.setScreen(parent); }
+    private int wrap(GuiGraphicsExtractor g, String text, int x, int y, int w, int color) {
+        for (var line : font.split(Component.literal(text), w)) { g.text(font, line, x, y, color, false); y += 10; }
+        return y;
+    }
+    @Override public void onClose() { Mc.show(minecraft, parent); }
     @Override public boolean isPauseScreen() { return false; }
 }
