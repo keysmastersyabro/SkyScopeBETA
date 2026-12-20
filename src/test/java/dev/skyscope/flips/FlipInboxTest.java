@@ -25,6 +25,10 @@ class FlipInboxTest {
         FlipInbox inbox = new FlipInbox(FlipSettings.defaults().withExcludedKeyword("minos   relic"));
         assertEquals("blocked keyword", inbox.accept(flip("formatted", "§6Minos §lRelic", 1_000_000, 2_000_000, now), now).reason());
     }
+    /** An inbox whose clock stands at the time these tests use. */
+    private static FlipInbox at(FlipSettings settings) {
+        return new FlipInbox(settings, FlipRankingSettings.balanced(), java.time.InstantSource.fixed(Instant.parse("2026-07-14T00:00:10Z")));
+    }
     private static FlipOpportunity flip(String id, String name, long buy, long worth, Instant at) {
         return new FlipOpportunity(id, name, name.toUpperCase().replace(' ', '_'), buy, worth, worth, 0, 0,
                 "SNIPER", name, at, 80, 10, 0, 8, 8, 5);
@@ -32,7 +36,7 @@ class FlipInboxTest {
 
     @Test void calculatesFeeAdjustedProfitRoiAndRanking() {
         Instant now = Instant.parse("2026-07-14T00:00:10Z");
-        FlipInbox inbox = new FlipInbox(FlipSettings.defaults());
+        FlipInbox inbox = at(FlipSettings.defaults());
         var low = inbox.accept(flip("123e4567-e89b-12d3-a456-426614174001", "Low", 1_000_000, 1_500_000, now), now);
         var high = inbox.accept(flip("123e4567-e89b-12d3-a456-426614174002", "High", 1_000_000, 2_000_000, now), now);
         assertEquals(469_980, low.opportunity().netProfit());
@@ -61,7 +65,7 @@ class FlipInboxTest {
     }
 
     @Test void defaultFeedStillAcceptsAllItemTypesWhenTheyHaveRealSaleEvidence() {
-        FlipInbox inbox = new FlipInbox(FlipSettings.defaults());
+        FlipInbox inbox = at(FlipSettings.defaults());
         Instant now = Instant.parse("2026-07-14T00:00:10Z");
         var dragon = inbox.accept(flip("123e4567-e89b-12d3-a456-426614174010", "Dragon Sword", 1_000_000, 1_500_000, now), now);
         var pet = inbox.accept(flip("123e4567-e89b-12d3-a456-426614174011", "Rare Pet", 1_000_000, 1_500_000, now), now);
@@ -74,7 +78,7 @@ class FlipInboxTest {
     }
 
     @Test void aRejectedLocalCopyDoesNotSuppressTheLaterHostedCopy() {
-        FlipInbox inbox = new FlipInbox(FlipSettings.defaults());
+        FlipInbox inbox = at(FlipSettings.defaults());
         Instant now = Instant.parse("2026-07-14T00:00:10Z");
         String id = "123e4567-e89b-12d3-a456-426614174030";
         assertEquals(FlipInbox.Decision.FILTERED, inbox.accept(flip(id, "Crimson Helmet", 1_000_000, 1_050_000, now), now).decision());
@@ -100,7 +104,7 @@ class FlipInboxTest {
     }
 
     @Test void sessionSearchSortDismissAndClearHistoryAreDeterministic() {
-        FlipInbox inbox = new FlipInbox(FlipSettings.defaults());
+        FlipInbox inbox = at(FlipSettings.defaults());
         Instant now = Instant.parse("2026-07-14T00:00:10Z");
         var first = inbox.accept(flip("123e4567-e89b-12d3-a456-426614174020", "Dragon Blade", 1_000_000, 1_500_000, now), now);
         inbox.accept(flip("123e4567-e89b-12d3-a456-426614174021", "Zombie Blade", 1_000_000, 2_000_000, now), now);
@@ -116,7 +120,7 @@ class FlipInboxTest {
     }
 
     @Test void retainedHistoryUsesTheActiveBrowserSortWithoutChangingHistoryOrder() {
-        FlipInbox inbox = new FlipInbox(FlipSettings.defaults());
+        FlipInbox inbox = at(FlipSettings.defaults());
         Instant now = Instant.parse("2026-07-14T00:00:10Z");
         inbox.accept(flip("123e4567-e89b-12d3-a456-426614174040", "Large Coins", 10_000_000, 15_000_000, now), now);
         inbox.accept(flip("123e4567-e89b-12d3-a456-426614174041", "High ROI", 1_000_000, 2_000_000, now.plusMillis(1)), now.plusMillis(1));

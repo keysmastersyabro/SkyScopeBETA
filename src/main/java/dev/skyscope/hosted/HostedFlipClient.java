@@ -61,6 +61,13 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
                                     double estimatedSellHours,long auctionStart,String reason,long rejectedAt){}
     private record PendingDisplay(HostedFlipMessage message,long receiveAt,long receiveNanos,
             long parsedAt,long filtersCompleteAt,double decodeMs,double filterMs,long queuedNanos){}
+    private final SendQueue sends=new SendQueue();
+    private void send(WebSocket target,String text){sends.send(target,text);}
+    /** Milliseconds this computer's clock is ahead of the server's (negative: behind). */
+    private final ClockOffset clock=new ClockOffset();
+    public long clockOffsetMillis(){return clock.millis();}
+    private final dev.skyscope.flips.SnapshotClock snapshotClock=new dev.skyscope.flips.SnapshotClock();
+    public dev.skyscope.flips.SnapshotClock snapshotClock(){return snapshotClock;}
     public HostedFlipClient(BackendSettingsManager settings,Supplier<FlipSettings> filters,Function<FlipOpportunity,FlipInbox.Result> consumer,Consumer<FlipSettings> serverFilterConsumer){this(settings,()->"",filters,consumer,row->{},serverFilterConsumer);}
     public HostedFlipClient(BackendSettingsManager settings,Supplier<String> bearer,Supplier<FlipSettings> filters,Function<FlipOpportunity,FlipInbox.Result> consumer,Consumer<FlipSettings> serverFilterConsumer){this(settings,bearer,filters,consumer,row->{},serverFilterConsumer);}
     public HostedFlipClient(BackendSettingsManager settings,Supplier<String> bearer,Supplier<FlipSettings> filters,Function<FlipOpportunity,FlipInbox.Result> consumer,Consumer<HostedSellerRowMessage> sellerRowConsumer,Consumer<FlipSettings> serverFilterConsumer){this.settings=settings;this.bearer=bearer;this.filters=filters;this.consumer=consumer;this.sellerRowConsumer=sellerRowConsumer;this.serverFilterConsumer=serverFilterConsumer;}
@@ -73,9 +80,11 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
         try { var builder=http.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(10));String credential=bearer.get();if(credential!=null&&!credential.isBlank())builder.header("Authorization","Bearer "+credential);
             builder.buildAsync(dev.skyscope.telemetry.ProviderEndpoint.hostedFeed(endpoint),new EpochListener(epoch,endpoint)).whenComplete((value,error)->{connectionEpoch.complete(epoch);if(!connectionEpoch.current(epoch)||closed){if(value!=null)value.abort();return;}if(error!=null){lastError=root(error);state="RETRYING";LOGGER.warn("Hosted feed connection failed: {}",lastError);retry();}else if(socket==null)socket=value;});
         } catch(Exception error){connectionEpoch.complete(epoch);if(!connectionEpoch.current(epoch)||closed)return;lastError=root(error);state="RETRYING";LOGGER.warn("Hosted feed setup failed: {}",lastError);retry();}}
-    private void retry(){if(closed)return;long token=reconnectGate.schedule();if(token<0)return;failures++;reconnects++;BackendSettings config=settings.settings();long delay=Math.min(config.maximumReconnectSeconds(),config.minimumReconnectSeconds()*(1L<<Math.min(8,failures-1)));scheduler.schedule(()->{if(reconnectGate.claim(token))connect();},delay,TimeUnit.SECONDS);}
+    private void retry(){if(closed)return;long token=reconnectGate.schedule();if(token<0)return;failures++;reconnects++;BackendSettings config=settings.settings();long delay=reconnectDelayMillis(config.minimumReconnectSeconds(),config.maximumReconnectSeconds(),failures,java.util.concurrent.ThreadLocalRandom.current().nextDouble());scheduler.schedule(()->{if(reconnectGate.claim(token))connect();},delay,TimeUnit.MILLISECONDS);}
+    /** 1, 2, 4 ... 60 s, spread by up to 25% so that everybody does not reconnect in the same instant. */
+    static long reconnectDelayMillis(int minimumSeconds,int maximumSeconds,int failures,double random){long seconds=Math.min(maximumSeconds,minimumSeconds*(1L<<Math.clamp(failures-1,0,8)));return seconds*1_000L+(long)(seconds*250L*Math.clamp(random,0,1));}
     @Override public void onOpen(WebSocket webSocket){activate(webSocket,settings.settings().endpoint());}
-    private void activate(WebSocket webSocket,String endpoint){instantMedianAlerts.clear();socket=webSocket;failures=0;reconnectGate.cancel();connectedAt=System.currentTimeMillis();lastMessageAt=connectedAt;state="AUTHENTICATING";lastError="";connectedEndpoint=endpoint;lastSubscription=subscription();webSocket.sendText(lastSubscription,true);webSocket.request(RECEIVE_WINDOW);LOGGER.info("Connected to SkyScope hosted feed at {} and waiting for subscription acknowledgement",endpoint);}
+    private void activate(WebSocket webSocket,String endpoint){instantMedianAlerts.clear();socket=webSocket;reconnectGate.cancel();sends.reset();synchronized(fragments){fragments.setLength(0);fragmentBytes=0;fragmentTooLarge=false;}connectedAt=System.currentTimeMillis();lastMessageAt=connectedAt;state="AUTHENTICATING";lastError="";connectedEndpoint=endpoint;lastSubscription=subscription();send(webSocket,lastSubscription);webSocket.request(RECEIVE_WINDOW);LOGGER.info("Connected to SkyScope hosted feed at {} and waiting for subscription acknowledgement",endpoint);}
     @Override public CompletionStage<?> onText(WebSocket webSocket,CharSequence data,boolean last){
         long receiveNanos=System.nanoTime(),receiveAt=System.currentTimeMillis();
         String raw=null;boolean oversized=false;
@@ -121,9 +130,9 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
             JsonObject protocol=JsonParser.parseString(raw).getAsJsonObject();
             String type=protocol.has("type")?protocol.get("type").getAsString():"";
             if(type.equals("instant_median_alert")||type.equals("instant_median_result")){if(InstantMedianAlerts.allowed(protocol,filters.get(),receiveAt))instantMedianAlerts.accept(protocol,receiveAt);return;}
-            if("snapshot_timing".equals(type)){try{snapshotTimingConsumer.accept(new SnapshotTiming(protocol.get("predictedPublicationAt").getAsLong(),protocol.get("lastSnapshot").getAsLong(),protocol.get("serverTime").getAsLong(),protocol.get("cadenceMs").getAsLong(),protocol.get("jitterMs").getAsLong(),protocol.get("samples").getAsInt()));}catch(RuntimeException invalid){malformed++;}return;}
+            if("snapshot_timing".equals(type)){try{clock.sample(protocol.get("serverTime").getAsLong(),receiveAt);snapshotClock.update(protocol.get("predictedPublicationAt").getAsLong(),protocol.get("serverTime").getAsLong(),protocol.get("cadenceMs").getAsLong(),receiveAt);snapshotTimingConsumer.accept(new SnapshotTiming(protocol.get("predictedPublicationAt").getAsLong(),protocol.get("lastSnapshot").getAsLong(),protocol.get("serverTime").getAsLong(),protocol.get("cadenceMs").getAsLong(),protocol.get("jitterMs").getAsLong(),protocol.get("samples").getAsInt()));}catch(RuntimeException invalid){malformed++;}return;}
             if("hello".equals(type)){state="SUBSCRIBING";latency.resetSequence();}
-            else if("subscribed".equals(type)){state="LIVE";lastError="";}
+            else if("subscribed".equals(type)){state="LIVE";lastError="";failures=0;}
             else if("error".equals(type)){state="PROTOCOL_ERROR";lastError=protocol.has("code")?protocol.get("code").getAsString():"backend protocol error";}
             else if("filtered".equals(type)){serverRejected=protocol.has("rejectedTotal")?protocol.get("rejectedTotal").getAsLong():serverRejected+1;lastServerRejection=protocol.has("reason")?protocol.get("reason").getAsString():"unknown";rememberServerRejection(protocol,lastServerRejection);}
             else if("replay_complete".equals(type)){replayed+=protocol.has("count")?protocol.get("count").getAsLong():0;lastReplayAt=System.currentTimeMillis();state="LIVE";}
@@ -136,25 +145,29 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
                 String dedupe=row.sellerUuid()+":"+row.itemUuid()+":"+row.purchasePrice();
                 if(sellerRowsSeen.putIfAbsent(dedupe,System.currentTimeMillis())!=null){rejected++;lastRejection="duplicate seller-row flip";return;}
                 accepted++;sellerRowConsumer.accept(row);
-                webSocket.sendText(GSON.toJson(Map.of("type","seller_row_display","observationId",row.observationId(),"accepted",true)),true);
+                send(webSocket,GSON.toJson(Map.of("type","seller_row_display","observationId",row.observationId(),"accepted",true)));
                 return;
             }
             var parsed=HostedFlipMessageParser.parseDetailed(protocol);
+            parsed=parsed.map(message->{clock.fallback(message.serverSendAt(),receiveAt);return message.withLocalClock(clock.millis());});
             long parsedNanos=System.nanoTime(),parsedAt=System.currentTimeMillis();
             double decodeMs=(parsedNanos-decodeStarted)/1_000_000.0;
             parsed.ifPresent(message->{
                 var flip=message.opportunity();received++;lastFlipAt=parsedAt;latency.sequence(message.sequence());
                 if(settings.settings().matchBackendFilters()&&!message.serverAccepted()){
                     rejected++;lastRejection="missing backend acceptance marker";
-                    webSocket.sendText(GSON.toJson(Map.of("type","decision","auctionId",flip.auctionId(),"accepted",false,"reason","missing backend acceptance marker","sequence",message.sequence())),true);
+                    send(webSocket,GSON.toJson(Map.of("type","decision","auctionId",flip.auctionId(),"accepted",false,"reason","missing backend acceptance marker","sequence",message.sequence())));
                     LOGGER.warn("Ignored hosted flip {} because the feed did not prove current-backend acceptance",flip.auctionId());
                     return;
                 }
-                long filterStarted=System.nanoTime();FlipInbox.Result result=consumer.apply(flip);
-                long filtersCompleteAt=System.currentTimeMillis();double filterMs=(System.nanoTime()-filterStarted)/1_000_000.0;
-                if(result.accepted()){accepted++;rememberPendingDisplay(flip.auctionId(),new PendingDisplay(message,receiveAt,receiveNanos,parsedAt,filtersCompleteAt,decodeMs,filterMs,System.nanoTime()));}
-                else{rejected++;lastRejection=result.reason();if(rejected<=3||rejected%25==0)LOGGER.info("Hosted flip {} was received but not displayed: {}",flip.auctionId(),result.reason());}
-                webSocket.sendText(GSON.toJson(Map.of("type","decision","auctionId",flip.auctionId(),"accepted",result.accepted(),"reason",result.reason(),"sequence",message.sequence())),true);
+                long filterStarted=System.nanoTime();
+                // Registered first: the game thread may show the flip before this thread gets any further.
+                PendingDisplay display=new PendingDisplay(message,receiveAt,receiveNanos,parsedAt,System.currentTimeMillis(),decodeMs,0,filterStarted);
+                rememberPendingDisplay(flip.auctionId(),display);
+                FlipInbox.Result result=consumer.apply(flip);
+                if(result.accepted())accepted++;
+                else{pendingDisplay.remove(flip.auctionId(),display);rejected++;lastRejection=result.reason();if(rejected<=3||rejected%25==0)LOGGER.info("Hosted flip {} was received but not displayed: {}",flip.auctionId(),result.reason());}
+                send(webSocket,GSON.toJson(Map.of("type","decision","auctionId",flip.auctionId(),"accepted",result.accepted(),"reason",result.reason(),"sequence",message.sequence())));
             });
         }catch(Exception error){malformed++;LOGGER.warn("Rejected malformed hosted feed message: {}",root(error));}
     }
@@ -168,7 +181,7 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
                 actionableMs=(nowNanos-pending.receiveNanos())/1_000_000.0;
         latency.record(pending.decodeMs(),pending.filterMs(),displayMs,actionableMs);
         WebSocket current=socket;
-        if(current!=null)current.sendText(GSON.toJson(Map.ofEntries(
+        if(current!=null)send(current,GSON.toJson(Map.ofEntries(
                 Map.entry("type","display"),Map.entry("auctionId",auctionId),
                 Map.entry("traceId",pending.message().traceId()),Map.entry("sequence",pending.message().sequence()),
                 Map.entry("serverSendAt",pending.message().serverSendAt()),Map.entry("clientReceiveAt",pending.receiveAt()),
@@ -176,9 +189,9 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
                 Map.entry("clientRenderedAt",now),Map.entry("actionableAt",now),Map.entry("decodeMs",pending.decodeMs()),
                 Map.entry("filterMs",pending.filterMs()),Map.entry("queueToDisplayMs",displayMs),
                 Map.entry("receiveToActionableMs",actionableMs),Map.entry("sequenceGaps",latency.snapshot().sequenceGaps()),
-                Map.entry("outOfOrder",latency.snapshot().outOfOrder()))),true);
+                Map.entry("outOfOrder",latency.snapshot().outOfOrder()))));
     }
-    private void maintain(){try{BackendSettings config=settings.settings();WebSocket current=socket;if(!config.enabled()){reconnectGate.cancel();if(current!=null)current.abort();socket=null;state="DISABLED";return;}if(current==null){if(!reconnectGate.scheduled())connect();return;}if(!connectedEndpoint.equals(config.endpoint())){LOGGER.info("Hosted endpoint changed; reconnecting immediately");forceReconnect();return;}long now=System.currentTimeMillis();pendingDisplay.entrySet().removeIf(entry->now-entry.getValue().receiveAt()>120_000);sellerRowsSeen.entrySet().removeIf(entry->now-entry.getValue()>300_000);if(now-lastMessageAt>45_000){lastError="feed watchdog: no backend message for "+(now-lastMessageAt)+"ms";LOGGER.warn(lastError);current.abort();socket=null;state="RETRYING";retry();return;}String next=subscription();if(!next.equals(lastSubscription)){lastSubscription=next;current.sendText(next,true);state="SUBSCRIBING";LOGGER.info("Hosted feed filters changed; subscription refreshed without reconnecting");}current.sendText(GSON.toJson(Map.of("type","client_status","username",playerName(),"readOnly",true)),true);if(now-lastProtocolPing>=15_000){lastProtocolPing=now;current.sendText(GSON.toJson(Map.of("type","ping","time",now)),true);}}
+    private void maintain(){try{BackendSettings config=settings.settings();WebSocket current=socket;if(!config.enabled()){reconnectGate.cancel();if(current!=null)current.abort();socket=null;state="DISABLED";return;}if(current==null){if(!reconnectGate.scheduled())connect();return;}if(!connectedEndpoint.equals(config.endpoint())){LOGGER.info("Hosted endpoint changed; reconnecting immediately");forceReconnect();return;}long now=System.currentTimeMillis();pendingDisplay.entrySet().removeIf(entry->now-entry.getValue().receiveAt()>120_000);sellerRowsSeen.entrySet().removeIf(entry->now-entry.getValue()>300_000);if(now-lastMessageAt>45_000){lastError="feed watchdog: no backend message for "+(now-lastMessageAt)+"ms";LOGGER.warn(lastError);current.abort();socket=null;state="RETRYING";retry();return;}String next=subscription();if(!next.equals(lastSubscription)){lastSubscription=next;send(current,next);state="SUBSCRIBING";LOGGER.info("Hosted feed filters changed; subscription refreshed without reconnecting");}send(current,GSON.toJson(Map.of("type","client_status","username",playerName(),"readOnly",true)));if(now-lastProtocolPing>=15_000){lastProtocolPing=now;send(current,GSON.toJson(Map.of("type","ping","time",now)));}}
         catch(Exception error){lastError=root(error);LOGGER.warn("Hosted feed maintenance failed: {}",lastError);}}
     private static String playerName(){try{return Minecraft.getInstance().getUser().getName();}catch(Exception error){return "";}}
     // 3.9.19: the "subscribed" echo is no longer applied to the local filters. In backend-match mode the
@@ -226,7 +239,7 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
     public void setInstantMedianAlertsEnabled(boolean enabled) throws java.io.IOException {
         instantMedianAlerts.setEnabled(enabled);
         WebSocket current=socket;
-        if(current!=null && !closed){lastSubscription=subscription();current.sendText(lastSubscription,true);}
+        if(current!=null && !closed){lastSubscription=subscription();send(current,lastSubscription);}
     }
     private String subscription(){
         FlipSettings f=filters.get().validated();
@@ -239,6 +252,41 @@ public final class HostedFlipClient implements AutoCloseable, WebSocket.Listener
         Map<String,Object> message=new java.util.LinkedHashMap<>(Map.of("type","subscribe","matchBackendFilters",settings.settings().matchBackendFilters(),"filters",profile));
         if(instantMedianAlerts.enabled())message.put("instantMedianAlerts",true);
         return GSON.toJson(message);
+    }
+    /** The JDK allows one send at a time and fails the others, which silently lost filter updates and receipts. */
+    static final class SendQueue {
+        private static final int MAXIMUM=256;
+        private java.util.concurrent.CompletableFuture<?> tail=java.util.concurrent.CompletableFuture.completedFuture(null);
+        private int waiting;private long generation;
+        synchronized void reset(){generation++;tail=java.util.concurrent.CompletableFuture.completedFuture(null);waiting=0;}
+        synchronized boolean send(WebSocket target,String text){
+            if(waiting>=MAXIMUM)return false;
+            waiting++;long sentIn=generation;
+            tail=tail.handle((value,error)->null).thenCompose(ready->target.sendText(text,true)).handle((value,error)->{done(sentIn);return null;});
+            return true;
+        }
+        private synchronized void done(long sentIn){if(sentIn==generation)waiting--;}
+        synchronized int waiting(){return waiting;}
+    }
+    /**
+     * A PC clock a few minutes off made every flip look expired ("flip arrived too late") and the feed look empty.
+     * The smallest recent difference is used because network delay can only make it larger.
+     */
+    static final class ClockOffset {
+        private static final long IGNORED=1_500;
+        private final ArrayDeque<Long> samples=new ArrayDeque<>();private boolean measured;
+        synchronized void sample(long serverTime,long receivedAt){
+            if(serverTime<=0)return;
+            if(!measured){samples.clear();measured=true;}
+            samples.addLast(receivedAt-serverTime);while(samples.size()>8)samples.removeFirst();
+        }
+        /** Before the first clock message: only a difference no replayed flip can explain counts. */
+        synchronized void fallback(long serverSendAt,long receivedAt){
+            if(measured||serverSendAt<=0)return;
+            long difference=receivedAt-serverSendAt;
+            if(Math.abs(difference)>45_000){samples.addLast(difference);while(samples.size()>8)samples.removeFirst();}
+        }
+        synchronized long millis(){long best=samples.stream().mapToLong(Long::longValue).min().orElse(0);return Math.abs(best)<IGNORED?0:best;}
     }
     private static String root(Throwable error){Throwable value=error;while(value.getCause()!=null)value=value.getCause();String message=dev.skyscope.telemetry.TelemetrySanitizer.text(value.getMessage(),160);return message.isBlank()?value.getClass().getSimpleName():message;}
     /** Invalidates callbacks from older retry schedules so one feed owns the socket at a time. */

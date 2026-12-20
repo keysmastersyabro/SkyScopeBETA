@@ -34,7 +34,7 @@ class ChatFlipSettingsTest {
                 82, 18, 30_020, 12, 8, 4, "weapon", "LEGENDARY", "SOLD_EXACT", 5, 3);
         var lines = ChatFlipNotifier.render(flip, loaded);
         assertTrue(lines.stream().anyMatch(line -> line.contains("/viewauction auction-uuid")));
-        assertTrue(lines.stream().anyMatch(line -> line.contains("LEGENDARY")));
-        assertTrue(lines.stream().noneMatch(line -> line.contains("Fees")));
+        assertTrue(lines.stream().anyMatch(line -> line.contains("legendary")));
+        assertTrue(lines.stream().noneMatch(line -> line.contains("fees")));
     }
 }

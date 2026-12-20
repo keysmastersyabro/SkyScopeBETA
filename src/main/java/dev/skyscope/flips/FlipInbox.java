@@ -20,6 +20,7 @@ public final class FlipInbox {
                                  double averageRoi, double averageConfidence, double averageRisk,
                                  double averageSellHours, int completedSaleFlips, int activeMarketFlips) {}
 
+    private final java.time.InstantSource clock;
     private volatile FlipSettings settings;
     private volatile FlipRankingSettings rankingSettings;
     private final List<FlipOpportunity> queue = new ArrayList<>();
@@ -34,21 +35,26 @@ public final class FlipInbox {
     private long accepted, unpriced, pausedCount, duplicates, stale, cooldown, filtered;
     private long expectedNetProfit, lastAcceptedAt;
     private long lastPurgeAt;
+    /** Changes whenever the visible lists may have changed, so screens need not sort them again every frame. */
+    private volatile long revision;
+    public long revision() { return revision; }
 
     public FlipInbox(FlipSettings settings) { this(settings, FlipRankingSettings.balanced()); }
-    public FlipInbox(FlipSettings settings, FlipRankingSettings rankingSettings) {
+    public FlipInbox(FlipSettings settings, FlipRankingSettings rankingSettings) { this(settings, rankingSettings, java.time.InstantSource.system()); }
+    FlipInbox(FlipSettings settings, FlipRankingSettings rankingSettings, java.time.InstantSource clock) {
+        this.clock = clock;
         this.settings = settings.validated(); this.rankingSettings = rankingSettings.validated();
     }
     public FlipSettings settings() { return settings; }
     public FlipRankingSettings rankingSettings() { return rankingSettings; }
-    public synchronized void updateRankingSettings(FlipRankingSettings value) { rankingSettings = value.validated(); }
+    public synchronized void updateRankingSettings(FlipRankingSettings value) { rankingSettings = value.validated(); revision++; }
     public synchronized void updateSettings(FlipSettings value) {
-        settings = value.validated();
+        settings = value.validated(); revision++;
         queue.removeIf(flip -> filterReason(flip) != null);
         while (queue.size() > settings.queueSize()) queue.remove(oldestIndex());
     }
 
-    public synchronized Result accept(FlipOpportunity raw) { return accept(raw, Instant.now()); }
+    public synchronized Result accept(FlipOpportunity raw) { return accept(raw, clock.instant()); }
     synchronized Result accept(FlipOpportunity raw, Instant now) {
         FlipSettings settings = this.settings;
         if (paused) { pausedCount++; return record(new Result(Decision.PAUSED, raw, "feed paused")); }
@@ -75,7 +81,7 @@ public final class FlipInbox {
         history.add(scored);
         while (history.size() > 1_000) history.removeFirst();
         while (queue.size() > settings.queueSize()) queue.remove(oldestIndex());
-        accepted++; expectedNetProfit += scored.netProfit(); lastAcceptedAt = now.toEpochMilli();
+        revision++; accepted++; expectedNetProfit += scored.netProfit(); lastAcceptedAt = now.toEpochMilli();
         return record(new Result(Decision.ACCEPTED, scored, scored.hasPricing() ? "accepted" : "accepted; server omitted pricing"));
     }
 
@@ -118,14 +124,24 @@ public final class FlipInbox {
         if (!settings.allowActiveMarketBootstrap() && flip.valuationSource().toUpperCase(Locale.ROOT).startsWith("ACTIVE_")) return "active bootstrap disabled";
         if (settings.maximumEstimatedSellHours() > 0 && flip.estimatedSellHours() > settings.maximumEstimatedSellHours()) return "estimated sale too slow";
         if (!settings.categories().isEmpty() && settings.categories().stream().noneMatch(flip.category().toLowerCase(Locale.ROOT)::contains)) return "category excluded";
-        if (!settings.rarities().isEmpty() && settings.rarities().stream().noneMatch(flip.rarity().toLowerCase(Locale.ROOT)::contains)) return "rarity excluded";
-        String text = (flip.itemName() + " " + flip.itemTag()).toLowerCase(Locale.ROOT);
-        if (!settings.includeKeywords().isEmpty() && settings.includeKeywords().stream().noneMatch(text::contains)) return "not in include list";
+        if (!settings.rarities().isEmpty() && settings.rarities().stream().noneMatch(value -> rarityMatches(flip.rarity(), value))) return "rarity excluded";
+        String text = keywordText(flip.itemName() + " " + flip.itemTag());
+        if (!settings.includeKeywords().isEmpty() && settings.includeKeywords().stream().map(FlipInbox::keywordText)
+                .filter(value -> !value.isBlank()).noneMatch(text::contains)) return "not in include list";
         if (isBlacklisted(flip)) return "blocked keyword";
         return null;
     }
 
+    /** From the start of the name: "common" must not let "uncommon" through, nor "special" "very special". */
+    static boolean rarityMatches(String rarity, String wanted) { return keywordText(rarity).startsWith(keywordText(wanted)); }
+
+    /** Why the player's own filters would reject this flip, or null. For flips that do not go through the queue. */
+    public synchronized String rejection(FlipOpportunity flip) { return paused ? "feed paused" : filterReason(flip); }
+
     public synchronized List<FlipOpportunity> top() {
+        // Expired flips used to stay until the next flip arrived, so "open next flip" could open an old auction.
+        Instant now = clock.instant();
+        if (now.toEpochMilli() - lastPurgeAt >= 1_000) { purge(now); lastPurgeAt = now.toEpochMilli(); }
         return queue.stream().sorted(comparator()).toList();
     }
     public synchronized List<FlipOpportunity> history() {
@@ -149,16 +165,41 @@ public final class FlipInbox {
         String needle=query==null?"":query.strip().toLowerCase(Locale.ROOT);
         return decisions.reversed().stream().filter(result->{var value=result.opportunity();String text=value.itemName()+" "+value.itemTag()+" "+value.auctionId()+" "+result.reason();return needle.isBlank()||text.toLowerCase(Locale.ROOT).contains(needle);}).limit(Math.clamp(limit,1,200)).toList();
     }
+    /** The flip with this auction id, also after it left the queue, or null. */
+    public synchronized FlipOpportunity find(String auctionId) {
+        String id = auctionId == null ? "" : auctionId.replace("-", "");
+        for (FlipOpportunity flip : history.reversed()) if (flip.auctionId().replace("-", "").equalsIgnoreCase(id)) return flip;
+        return null;
+    }
+    public synchronized FlipOpportunity newest() { return history.isEmpty() ? null : history.getLast(); }
+    /** The flip behind a purchase or an open auction that only shows its name and price. */
+    public synchronized FlipOpportunity match(String itemName, long price) {
+        String name = TradeChat.key(itemName);
+        if (name.isEmpty()) return null;
+        for (FlipOpportunity flip : history.reversed()) {
+            String candidate = TradeChat.key(flip.itemName());
+            if (flip.purchasePrice() == price && !candidate.isEmpty() && (candidate.contains(name) || name.contains(candidate))) return flip;
+        }
+        return null;
+    }
+    /** The newest estimate seen for an item with exactly this name. */
+    public synchronized FlipOpportunity newestNamed(String itemName) {
+        String name = TradeChat.key(itemName);
+        for (FlipOpportunity flip : history.reversed()) if (!name.isEmpty() && TradeChat.key(flip.itemName()).equals(name)) return flip;
+        return null;
+    }
     public synchronized FlipOpportunity best() { List<FlipOpportunity> values = top(); return values.isEmpty() ? null : values.getFirst(); }
     public synchronized FlipOpportunity nextAfter(String auctionId) {
         List<FlipOpportunity> values = top();
         for (int i = 0; i < values.size(); i++) if (values.get(i).auctionId().equals(auctionId)) return values.get((i + 1) % values.size());
         return values.isEmpty() ? null : values.getFirst();
     }
-    public synchronized void clear() { queue.clear(); }
-    public synchronized void clearHistory() { history.clear(); decisions.clear(); outcomes.clear(); }
+    public synchronized void clear() { queue.clear(); revision++; }
+    public synchronized void clearHistory() { history.clear(); decisions.clear(); outcomes.clear(); revision++; }
     public synchronized boolean dismiss(String auctionId) {
-        return queue.removeIf(value -> value.auctionId().equalsIgnoreCase(auctionId));
+        boolean removed = queue.removeIf(value -> value.auctionId().equalsIgnoreCase(auctionId));
+        if (removed) revision++;
+        return removed;
     }
     public synchronized List<FlipOpportunity> search(String query, int limit) {
         String needle = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
@@ -171,8 +212,8 @@ public final class FlipInbox {
     public synchronized boolean togglePaused() { paused = !paused; return paused; }
     public synchronized void setPaused(boolean value) { paused = value; }
     public synchronized boolean paused() { return paused; }
-    public synchronized Sort cycleSort() { sort = Sort.values()[(sort.ordinal() + 1) % Sort.values().length]; return sort; }
-    public synchronized Sort setSort(Sort value) { sort = value == null ? Sort.QUALITY : value; return sort; }
+    public synchronized Sort cycleSort() { sort = Sort.values()[(sort.ordinal() + 1) % Sort.values().length]; revision++; return sort; }
+    public synchronized Sort setSort(Sort value) { sort = value == null ? Sort.QUALITY : value; revision++; return sort; }
     public synchronized Sort sort() { return sort; }
     public synchronized Stats stats() { return new Stats(accepted, unpriced, pausedCount, duplicates, stale, cooldown,
             filtered, expectedNetProfit, lastAcceptedAt, queue.size(), history.size()); }
@@ -193,7 +234,7 @@ public final class FlipInbox {
     public synchronized FlipPurchaseTracker.Outcome outcome(String auctionId) { return outcomes.get(auctionId); }
 
     private Comparator<FlipOpportunity> comparator() {
-        Instant rankingAt = Instant.now();
+        Instant rankingAt = clock.instant();
         return switch (sort) {
             case QUALITY -> Comparator.comparingDouble((FlipOpportunity value) ->
                             FlipRankingModel.score(value, rankingSettings, rankingAt)).reversed()
@@ -215,8 +256,10 @@ public final class FlipInbox {
     private void purge(Instant now) {
         Instant cutoff = now.minusSeconds(settings.duplicateWindowSeconds());
         seen.entrySet().removeIf(e -> e.getValue().isBefore(cutoff));
-        itemSeen.entrySet().removeIf(e -> e.getValue().isBefore(cutoff));
-        queue.removeIf(f -> f.ageMillis(now) > settings.maximumAgeSeconds() * 1000L);
+        // A per-item cooldown longer than the duplicate window used to end early, with the window.
+        Instant itemCutoff = now.minusSeconds(Math.max(settings.duplicateWindowSeconds(), settings.perItemCooldownSeconds()));
+        itemSeen.entrySet().removeIf(e -> e.getValue().isBefore(itemCutoff));
+        if (queue.removeIf(f -> f.ageMillis(now) > settings.maximumAgeSeconds() * 1000L)) revision++;
     }
     private Result record(Result result) { decisions.add(result); while(decisions.size()>1_000)decisions.removeFirst(); return result; }
 }

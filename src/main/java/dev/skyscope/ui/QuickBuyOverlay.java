@@ -5,7 +5,6 @@ import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.inventory.ContainerScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -15,7 +14,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 
 /**
  * BED-aware Quick Buy controls for Hypixel's real BIN screens.
@@ -36,10 +34,7 @@ public final class QuickBuyOverlay {
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             if (!(screen instanceof ContainerScreen container) || !isAuctionShape(container)) return;
 
-            Action initial = action(container);
-            int centerX = width / 2;
-            int centerY = height * 3 / 4;
-            Bounds bounds = layout(width, height, centerX, centerY);
+            Bounds bounds = layout(width, height);
 
             // This transparent target deliberately covers the screen, matching the no-mouse-travel
             // interaction users expect. It is active only for a validated BED/buy/confirm state.
@@ -49,10 +44,10 @@ public final class QuickBuyOverlay {
                 @Override public void onClick(MouseButtonEvent click, boolean fromScreen) {
                     QuickBuyOverlay.click(client, container, settings);
                 }
-                @Override protected boolean isValidClickButton(MouseButtonInfo mouse) { return mouse.button() == 0; }
+                @Override protected boolean isValidClickButton(MouseButtonInfo mouse) { return mouse.button() == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT; }
             };
-            Button banner = Button.builder(Component.literal(initial.label()), button -> click(client, container, settings))
-                    .bounds(bounds.x(), bounds.y(), bounds.width(), bounds.height()).build();
+            var banner = new Widgets.Push(bounds.x(), bounds.y(), bounds.width(), bounds.height(), () -> action(container).label(),
+                    Widgets.Style.PRIMARY, () -> click(client, container, settings));
 
             Screens.getWidgets(screen).add(clickAnywhere);
             Screens.getWidgets(screen).add(banner);
@@ -61,26 +56,22 @@ public final class QuickBuyOverlay {
         });
     }
 
-    private static void updateWidgets(ContainerScreen container, Button banner, AbstractWidget clickAnywhere,
+    private static void updateWidgets(ContainerScreen container, AbstractWidget banner, AbstractWidget clickAnywhere,
                                       QuickBuySettingsManager settings) {
         Action current = action(container);
         SESSION.observe(container.getMenu().containerId, current.stage(), System.nanoTime());
         boolean auctionPhase = current.stage() != Stage.UNRELATED;
         boolean enabled = settings.settings().enabled() && auctionPhase;
         boolean clickable = enabled && current.clickable();
-        // Keep the control visible while disabled so the feature is discoverable on the actual
-        // BIN screen. It remains inert until the explicit dashboard/command opt-in is enabled.
-        banner.setMessage(Component.literal(enabled
-                ? current.label()
-                : auctionPhase ? "AUTO-BUY OFF • ENABLE IN DASHBOARD" : current.label()));
-        banner.visible = auctionPhase;
+        // Off means off: nothing covers Hypixel's menu until the player turns Quick Buy on.
+        banner.visible = enabled;
         banner.active = clickable;
         clickAnywhere.visible = enabled;
         clickAnywhere.active = clickable;
     }
 
     private static void click(Minecraft client, ContainerScreen container, QuickBuySettingsManager settings) {
-        if (!settings.settings().enabled() || client.screen != container || client.player == null || client.gameMode == null) return;
+        if (!settings.settings().enabled() || Mc.screen(client) != container || client.player == null || client.gameMode == null) return;
         Action current = action(container);
         if (!current.clickable()) return;
         if (!allowPhysicalClick(container.getMenu().containerId, current.slot(), current.stage(), System.nanoTime())) return;
@@ -96,7 +87,7 @@ public final class QuickBuyOverlay {
             return new CompanionClickResult(false, "DISABLED", "Java Auto Buy is disabled.");
         if (target == null || !target.active())
             return new CompanionClickResult(false, "NO_TARGET", "No accepted purchase target.");
-        Screen screen = client.screen;
+        Screen screen = Mc.screen(client);
         if (!(screen instanceof ContainerScreen container) || !isAuctionShape(container)
                 || client.player == null || client.gameMode == null)
             return new CompanionClickResult(false, "UNRELATED", "No validated BIN purchase screen is open.");
@@ -109,7 +100,7 @@ public final class QuickBuyOverlay {
         var result = target.click(AuctionPurchaseScreen.read(container, current.slot()),
                 AutoBuyTargetGuard.Phase.valueOf(current.stage().name()), connection, account,
                 java.time.Instant.now(), now, () -> {
-                    if (client.screen != container || client.getConnection() != connection
+                    if (Mc.screen(client) != container || client.getConnection() != connection
                             || !account.equals(accountSession.get()) || !settings.settings().enabled()
                             || !settings.settings().autoBuyEnabled()) return false;
                     if (!allowPhysicalClick(container.getMenu().containerId, current.slot(), current.stage(), now)) return false;
@@ -125,7 +116,7 @@ public final class QuickBuyOverlay {
     static CompanionState autoState(Minecraft client, QuickBuySettingsManager settings) {
         if (!settings.settings().enabled() || !settings.settings().autoBuyEnabled())
             return new CompanionState("DISABLED", "Java Auto Buy is disabled.", false);
-        if (!(client.screen instanceof ContainerScreen container) || !isAuctionShape(container))
+        if (!(Mc.screen(client) instanceof ContainerScreen container) || !isAuctionShape(container))
             return new CompanionState("READY_TO_OPEN", "Ready for an accepted flip.", true);
         Action current = action(container);
         return new CompanionState(current.stage().name(), current.label(), current.clickable());
@@ -159,7 +150,7 @@ public final class QuickBuyOverlay {
         if (title.strip().equals("BIN Auction View") && size == 54) {
             ItemStack stack = menu.getContainer().getItem(BUY_SLOT);
             String name = stack.isEmpty() ? "" : stack.getHoverName().getString();
-            return classify(title, size, name, !stack.isEmpty() && stack.getItem() == Items.RED_BED);
+            return classify(title, size, name, !stack.isEmpty() && Mc.isBed(stack));
         }
         if (title.strip().equals("Confirm Purchase") && size == 27) {
             ItemStack stack = menu.getContainer().getItem(CONFIRM_SLOT);
@@ -175,17 +166,17 @@ public final class QuickBuyOverlay {
         String name = actionName == null ? "" : actionName.strip();
         String exactTitle = title == null ? "" : title.strip();
         if (exactTitle.equals("BIN Auction View") && size == 54) {
-            if (redBed) return new Action(BUY_SLOT, "BED PHASE • CLICK ANYWHERE TO RETRY • BUY IS ARMED", true, Stage.WAITING);
+            if (redBed) return new Action(BUY_SLOT, "BED PHASE: click anywhere to try again", true, Stage.WAITING);
             if (name.equals("Buy Item Right Now"))
-                return new Action(BUY_SLOT, "BUY ITEM • CLICK ANYWHERE • ONE CLICK", true, Stage.BUYING);
+                return new Action(BUY_SLOT, "Click anywhere to buy", true, Stage.BUYING);
             if (name.equals("Collect Auction"))
-                return new Action(BUY_SLOT, "AUCTION UNAVAILABLE OR ALREADY SOLD", false, Stage.UNAVAILABLE);
-            return new Action(BUY_SLOT, "BIN LOADING • WAITING FOR HYPIXEL", false, Stage.LOADING);
+                return new Action(BUY_SLOT, "Already sold", false, Stage.UNAVAILABLE);
+            return new Action(BUY_SLOT, "Loading…", false, Stage.LOADING);
         }
         if (exactTitle.equals("Confirm Purchase") && size == 27) {
             if (positiveConfirmationItem && isPositiveConfirmationLabel(name))
-                return new Action(CONFIRM_SLOT, "CONFIRM PURCHASE • CLICK ANYWHERE • ONE CLICK", true, Stage.CONFIRMING);
-            return new Action(CONFIRM_SLOT, "CONFIRMATION LOADING • WAITING FOR HYPIXEL", false, Stage.LOADING);
+                return new Action(CONFIRM_SLOT, "Click anywhere to confirm", true, Stage.CONFIRMING);
+            return new Action(CONFIRM_SLOT, "Loading…", false, Stage.LOADING);
         }
         return Action.UNRELATED;
     }
@@ -196,10 +187,7 @@ public final class QuickBuyOverlay {
 
     private static boolean isPositiveConfirmationItem(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return false;
-        return stack.getItem() == Items.LIME_TERRACOTTA
-                || stack.getItem() == Items.GREEN_TERRACOTTA
-                || stack.getItem() == Items.LIME_WOOL
-                || stack.getItem() == Items.GREEN_WOOL;
+        return Mc.isGreenButton(stack);
     }
 
     private static boolean isPositiveConfirmationLabel(String value) {
@@ -209,12 +197,11 @@ public final class QuickBuyOverlay {
                 "green terracotta", "lime stained clay", "lime terracotta").contains(normalized);
     }
 
-    static Bounds layout(int screenWidth, int screenHeight, int preferredCenterX, int preferredCenterY) {
-        int buttonWidth = Math.max(1, screenWidth - 16);
-        int buttonHeight = Math.min(Math.max(92, screenHeight / 4), Math.max(1, screenHeight - 16));
-        int x = Math.max(4, Math.min(screenWidth - buttonWidth - 4, preferredCenterX - buttonWidth / 2));
-        int y = Math.max(4, Math.min(screenHeight - buttonHeight - 4, preferredCenterY - buttonHeight / 2));
-        return new Bounds(x, y, buttonWidth, buttonHeight);
+    /** A slim bar above the menu, clear of every slot; at the top edge when there is no room above. */
+    static Bounds layout(int screenWidth, int screenHeight) {
+        int width = Math.max(1, Math.min(240, screenWidth - 8)), height = 20;
+        int menuTop = (screenHeight - 222) / 2;
+        return new Bounds((screenWidth - width) / 2, Math.clamp(menuTop - height - 4, 2, Math.max(2, screenHeight - height)), width, height);
     }
 
     enum Stage { WAITING, BUYING, CONFIRMING, LOADING, UNAVAILABLE, UNRELATED }

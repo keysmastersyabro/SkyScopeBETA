@@ -75,21 +75,26 @@ public final class FlipSettingsManager {
                 LOGGER.info("Migrated SkyScope flip settings from version {} to {}", fromVersion, FlipSettings.CURRENT_VERSION);
             }
             loaded = loaded.validated();
-            save(loaded);
+            saveQuietly(loaded);
             for (String warning : FlipSettingsAudit.warnings(loaded)) LOGGER.warn("Flip filter warning: {}", warning);
             return loaded;
         }
         catch (java.nio.file.NoSuchFileException missing) {
-            FlipSettings settings = FlipSettings.defaults(); save(settings); return settings;
+            FlipSettings settings = FlipSettings.defaults(); saveQuietly(settings); return settings;
         }
         catch (Exception error) {
             LOGGER.error("Could not load flip settings from {}; safe defaults will be used", path, error);
             backupUnreadable();
-            FlipSettings settings = FlipSettings.defaults(); save(settings); return settings;
+            FlipSettings settings = FlipSettings.defaults(); saveQuietly(settings); return settings;
         }
     }
 
-    public void save(FlipSettings settings) {
+    /** For startup and the game loop: a read-only config folder must not stop the game. */
+    public void saveQuietly(FlipSettings settings) {
+        try { save(settings); } catch (IllegalStateException error) { LOGGER.warn("Filters are active but could not be written to disk: {}", String.valueOf(error.getCause())); }
+    }
+
+    public synchronized void save(FlipSettings settings) {
         try {
             Files.createDirectories(path.getParent());
             Path temp = path.resolveSibling(path.getFileName() + ".tmp");

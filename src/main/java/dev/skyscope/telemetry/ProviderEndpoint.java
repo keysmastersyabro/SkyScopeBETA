@@ -49,6 +49,9 @@ public final class ProviderEndpoint {
         catch (Exception error) { throw new IllegalArgumentException("provider_endpoint_invalid"); }
     }
 
+    /** The market price table. The same file for everyone, so it says nothing about the player. */
+    public static URI prices() { return URI.create("https://feed.skyscope.dev/v1/prices"); }
+
     static URI approved(String configuredEndpoint, String requiredScheme) {
         try {
             URI value = URI.create(configuredEndpoint == null ? "" : configuredEndpoint.strip());

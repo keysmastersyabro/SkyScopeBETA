@@ -1,102 +1,59 @@
 package dev.skyscope.ui;
 
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import dev.skyscope.flips.FlipTier;
 import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 
-/** Shared visual language for the SkyScope client screens. */
+/** Colours and drawing helpers shared by every SkyScope screen and the HUD. */
 final class SkyScopeUi {
-    static final int BG = 0xFF080D13;
-    static final int TOP = 0xFF101B27;
-    static final int CARD = 0xFF121C27;
-    static final int CARD_ALT = 0xFF172331;
-    static final int BORDER = 0xFF263849;
-    static final int ACCENT = 0xFF56E6C1;
-    static final int ACCENT_SOFT = 0xFF1D5C5A;
-    static final int WHITE = 0xFFF4F7FA;
-    static final int MUTED = 0xFFA5B4C3;
-    static final int DIM = 0xFF718294;
-    static final int GREEN = 0xFF6FE3A9;
-    static final int AMBER = 0xFFF4CA72;
-    static final int RED = 0xFFFF7185;
-    private static final int PANEL_RADIUS = 10;
-
+    static final int PANEL = 0xF70E121B, SIDE = 0xFF121826, RAISED = 0xFF19202F, RAISED_HOVER = 0xFF222C40;
+    static final int SELECTED = 0xFF1C3049, LINE = 0xFF263043, FIELD = 0xFF0A0E16;
+    static final int TEXT = 0xFFF1F5FB, MUTED = 0xFFA3B0C5, DIM = 0xFF6C7A92;
+    static final int SKY = 0xFF4CC2FF, SKY_DARK = 0xFF1E7FB8, MINT = 0xFF4ADE9A, ROSE = 0xFFFF6B81, AMBER = 0xFFFFC65C, VIOLET = 0xFFC792FF;
     private SkyScopeUi() {}
 
-    static void background(GuiGraphicsExtractor g, int width, int height) {
-        g.fillGradient(0, 0, width, Math.min(58, height), TOP, BG);
-        g.fill(0, Math.min(57, height - 1), width, Math.min(59, height), ACCENT_SOFT);
-        g.fill(0, Math.min(59, height - 1), width, height, BG);
+    static int tier(FlipTier tier) {
+        return switch (tier) { case NORMAL -> SKY; case GOOD -> MINT; case GREAT -> AMBER; case INSANE -> VIOLET; };
     }
+    static int profit(long value) { return value > 0 ? MINT : value < 0 ? ROSE : MUTED; }
+    static int alpha(int color, int percent) { return (color & 0xFFFFFF) | Math.clamp((color >>> 24) * percent / 100, 0, 255) << 24; }
 
-    static void header(GuiGraphicsExtractor g, Font font, int width, String title, String subtitle, String status, int statusColor) {
-        int badgeWidth = Math.max(58, status.length() * 6 + 18);
-        int margin = width < 520 ? 12 : 22;
-        int badgeX = width - badgeWidth - margin;
-        g.text(font, "SKYSCOPE", margin, 14, ACCENT, true);
-        if (width < 520) g.text(font, title, margin, 34, WHITE, true);
-        else {
-            g.text(font, title, 92, 14, WHITE, true);
-            g.text(font, subtitle, 22, 34, MUTED, false);
+    /** A filled box with rounded corners. Each pixel is drawn once, so it also works half transparent. */
+    static void box(GuiGraphicsExtractor g, int x, int y, int w, int h, int radius, int color) {
+        if (w <= 0 || h <= 0 || color >>> 24 == 0) return;
+        int r = Math.min(radius, Math.min(w, h) / 2);
+        for (int row = 0; row < r; row++) {
+            double up = r - row - 0.5;
+            int inset = (int) Math.round(r - Math.sqrt(r * r - up * up));
+            g.fill(x + inset, y + row, x + w - inset, y + row + 1, color);
+            g.fill(x + inset, y + h - row - 1, x + w - inset, y + h - row, color);
         }
-        pill(g, badgeX, 12, badgeWidth, 20, statusColor);
-        g.centeredText(font, status, badgeX + badgeWidth / 2, 18, statusColor);
+        g.fill(x, y + r, x + w, y + h - r, color);
     }
-
-    static void card(GuiGraphicsExtractor g, int x, int y, int width, int height) {
-        card(g, x, y, width, height, ACCENT);
+    static void bordered(GuiGraphicsExtractor g, int x, int y, int w, int h, int radius, int color, int border) {
+        box(g, x, y, w, h, radius, border);
+        box(g, x + 1, y + 1, w - 2, h - 2, Math.max(0, radius - 1), color | 0xFF000000);
     }
-
-    static void card(GuiGraphicsExtractor g, int x, int y, int width, int height, int accent) {
-        if (width <= 0 || height <= 0) return;
-        rounded(g, x + 3, y + 4, width - 6, height - 4, 0xFF05090D);
-        rounded(g, x, y, width, height, BORDER);
-        rounded(g, x + 1, y + 1, width - 2, height - 2, CARD);
-        rounded(g, x + 10, y + 1, width - 20, 3, accent);
+    /** Draws text that always fits: a name that is too long ends in "…". */
+    static void text(GuiGraphicsExtractor g, Font font, String value, int x, int y, int width, int color) {
+        g.text(font, fit(font, value, width), x, y, color, false);
     }
-
-    static void inset(GuiGraphicsExtractor g, int x, int y, int width, int height, boolean selected) {
-        if (selected) {
-            rounded(g, x + 2, y + 3, width - 4, height - 3, 0xFF071014);
-            rounded(g, x, y, width, height, ACCENT_SOFT);
-            rounded(g, x + 1, y + 1, width - 2, height - 2, 0xFF17343B);
-            rounded(g, x + 8, y + 1, width - 16, 3, ACCENT);
-        } else {
-            rounded(g, x, y, width, height, 0xFF1A2734);
-            rounded(g, x + 1, y + 1, width - 2, height - 2, 0xFF101923);
-        }
+    static void right(GuiGraphicsExtractor g, Font font, String value, int right, int y, int color) {
+        g.text(font, value, right - font.width(value), y, color, false);
     }
-
-    static void pill(GuiGraphicsExtractor g, int x, int y, int width, int height, int color) {
-        rounded(g, x, y, width, height, (color & 0x00FFFFFF) | 0x26000000);
+    static void center(GuiGraphicsExtractor g, Font font, String value, int middle, int y, int color) {
+        g.text(font, value, middle - font.width(value) / 2, y, color, false);
     }
-
-    static void rounded(GuiGraphicsExtractor g, int x, int y, int width, int height, int color) {
-        if (width <= 0 || height <= 0) return;
-        int radius = Math.min(PANEL_RADIUS, Math.min(width, height) / 2);
-        g.fill(x + radius, y, x + width - radius, y + height, color);
-        g.fill(x, y + radius, x + width, y + height - radius, color);
+    static String fit(Font font, String value, int width) {
+        if (font.width(value) <= width) return value;
+        return width <= font.width("…") ? "" : font.plainSubstrByWidth(value, width - font.width("…")) + "…";
     }
-
-    static void divider(GuiGraphicsExtractor g, int x, int y, int width) {
-        g.fill(x, y, x + width, y + 1, 0xFF20303D);
-    }
-
-    static void stat(GuiGraphicsExtractor g, Font font, int x, int y, int width, String label, String value, int color) {
-        card(g, x, y, width, 52, color);
-        g.text(font, label, x + 12, y + 10, DIM, false);
-        g.text(font, value, x + 12, y + 27, color, true);
-    }
-
-    static void section(GuiGraphicsExtractor g, Font font, int x, int y, String label, String detail) {
-        g.text(font, label, x, y, ACCENT, true);
-        if (!detail.isBlank()) g.text(font, detail, x, y + 17, DIM, false);
-    }
-
-    static int pulse(int base) {
-        double wave = (Math.sin(System.currentTimeMillis() / 650.0) + 1.0) * 0.5;
-        int boost = (int) (wave * 18);
-        return Math.min(255, ((base >> 16) & 0xFF) + boost) << 16
-                | Math.min(255, ((base >> 8) & 0xFF) + boost) << 8
-                | Math.min(255, (base & 0xFF) + boost) | 0xFF000000;
+    static void dot(GuiGraphicsExtractor g, int x, int y, int color) { box(g, x, y, 6, 6, 3, color); }
+    /** Scroll position after a wheel movement or a list that became shorter. */
+    static int scroll(int current, int contentHeight, int viewHeight) { return Math.clamp(current, 0, Math.max(0, contentHeight - viewHeight)); }
+    static void scrollbar(GuiGraphicsExtractor g, int x, int y, int h, int scroll, int contentHeight) {
+        if (contentHeight <= h) return;
+        int bar = Math.max(16, h * h / contentHeight), at = y + (h - bar) * scroll / (contentHeight - h);
+        box(g, x, at, 3, bar, 1, 0xFF3A4761);
     }
 }
