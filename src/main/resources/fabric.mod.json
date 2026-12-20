@@ -3,7 +3,7 @@
   "id": "skyscope",
   "version": "${version}",
   "name": "SkyScope",
-  "description": "Account-linked SkyScope flip alerts, filters, Quick Buy and optional Auto Buy.",
+  "description": "SkyBlock flips with alerts, a HUD, filters and profit tracking.",
   "authors": [
     "keysmastersyabro"
   ],

@@ -1,6 +1,10 @@
 {
   "key.skyscope.dashboard": "Open SkyScope",
-  "key.skyscope.flip_alert": "Open SkyScope flips",
-  "key.skyscope.next_flip": "Open next flip",
+  "key.skyscope.flip_alert": "Show the flip list",
+  "key.skyscope.next_flip": "Open the next flip",
+  "key.skyscope.open_newest": "Open the newest flip",
+  "key.skyscope.copy_newest": "Copy the newest flip",
+  "key.skyscope.hide_newest": "Block the newest flip's item",
+  "key.skyscope.pause": "Pause or resume alerts",
   "key.category.skyscope.main": "SkyScope"
 }

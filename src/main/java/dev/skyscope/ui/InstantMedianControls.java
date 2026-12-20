@@ -26,8 +26,8 @@ public final class InstantMedianControls {
                     && feed.instantPurchaseAllowed(notice.purchase()));
             }
             if(!display.getAsBoolean()) return;
-            mc.gui.hud.getChat().addClientSystemMessage(Component.literal("§b[SkyScope] "+notice.text())
-                .append(Component.literal(" §a[Open auction]").withStyle(s->s.withClickEvent(new ClickEvent.RunCommand("/viewauction "+notice.auctionId())))));
+            Mc.chat(ChatStyle.message(notice.text()+" ")
+                .append(ChatStyle.button("OPEN", ChatStyle.GREEN, "Open this auction", new ClickEvent.RunCommand("/viewauction "+notice.auctionId()))));
         });
         });
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access)->dispatcher.register(literal("skyscope")

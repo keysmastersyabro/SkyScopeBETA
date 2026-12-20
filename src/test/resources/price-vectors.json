@@ -1,0 +1,17 @@
+[
+ {"id":"WARDEN_HELMET","name":"Ancient Warden Helmet","m":{"rarity_upgrades":"1","upgrade_level":"6"},"key":["WARDEN_HELMET","WARDEN_HELMET|r6"]},
+ {"id":"WARDEN_HELMET","name":"Warden Helmet","m":{},"key":["WARDEN_HELMET",null]},
+ {"id":"HYPERION","name":"Hyperion","m":{"dungeon_item_level":"5"},"key":["HYPERION","HYPERION|5"]},
+ {"id":"MIDAS_STAFF","name":"Midas Staff","m":{"rarity_upgrades":"1"},"key":["MIDAS_STAFF","MIDAS_STAFF|r"]},
+ {"id":"PET","name":"[Lvl 100] Wither Skeleton","m":{"petInfo":"{\"type\":\"WITHER_SKELETON\",\"tier\":\"LEGENDARY\",\"exp\":25357133.0}"},"key":["PET:WITHER_SKELETON:LEGENDARY:100",null]},
+ {"id":"PET","name":"[Lvl 76] Silverfish","m":{"petInfo":"{\"type\":\"SILVERFISH\",\"tier\":\"LEGENDARY\"}"},"key":["PET:SILVERFISH:LEGENDARY:50",null]},
+ {"id":"PET","name":"[Lvl 200] Golden Dragon","m":{"petInfo":"{\"type\":\"GOLDEN_DRAGON\",\"tier\":\"LEGENDARY\"}"},"key":["PET:GOLDEN_DRAGON:LEGENDARY:200",null]},
+ {"id":"PET","name":"Broken","m":{},"key":null},
+ {"id":"ENCHANTED_BOOK","name":"Enchanted Book","m":{"enchantments":"{\"ultimate_wise\":5}"},"key":["ENCHANTED_BOOK:ULTIMATE_WISE:5",null]},
+ {"id":"ENCHANTED_BOOK","name":"Enchanted Book","m":{"enchantments":"{\"growth\":6,\"protection\":6}"},"key":null},
+ {"id":"RUNE","name":"Sparkling Rune III","m":{"runes":"{\"SPARKLING\":3}"},"key":["RUNE:SPARKLING:3",null]},
+ {"id":"POTION","name":"Speed VIII Potion","m":{"potion":"speed","potion_level":"8"},"key":["POTION:SPEED:8",null]},
+ {"id":"NEW_YEAR_CAKE","name":"New Year Cake (Year 532)","m":{"new_years_cake":"532"},"key":["NEW_YEAR_CAKE:532",null]},
+ {"id":"ABICASE","name":"Sumsung G3 Abicase","m":{"model":"SUMSUNG_1"},"key":["ABICASE:SUMSUNG_1",null]},
+ {"id":"","name":"Close","m":{},"key":null}
+]

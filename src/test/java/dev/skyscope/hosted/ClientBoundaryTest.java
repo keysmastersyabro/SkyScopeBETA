@@ -37,6 +37,8 @@ final class ClientBoundaryTest {
             assertThrows(IllegalArgumentException.class,()->ProviderEndpoint.account(endpoint,"/v1/account/config"));
         assertThrows(IllegalArgumentException.class,()->ProviderEndpoint.account(ProviderEndpoint.HOSTED_FEED,"/api/control/preapi"));
         Set<String> routes=java.util.Arrays.stream(ProviderEndpoint.class.getDeclaredMethods()).filter(m->java.lang.reflect.Modifier.isPublic(m.getModifiers())).map(m->m.getName()).collect(Collectors.toSet());
-        assertEquals(Set.of("hostedFeed","account","observedAuction"),routes);
+        assertEquals(Set.of("hostedFeed","account","observedAuction","prices"),routes);
+        assertEquals("https://feed.skyscope.dev/v1/prices",ProviderEndpoint.prices().toString());
+        assertEquals(0,java.util.Arrays.stream(ProviderEndpoint.class.getMethods()).filter(m->m.getName().equals("prices")).findFirst().orElseThrow().getParameterCount(),"the price address is fixed and carries nothing about the player");
     }
 }

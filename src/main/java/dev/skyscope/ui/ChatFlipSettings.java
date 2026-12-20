@@ -4,7 +4,8 @@ package dev.skyscope.ui;
 public record ChatFlipSettings(int settingsVersion, boolean enabled, Mode mode, boolean showFees,
                                boolean showEvidence, boolean showSellTime, boolean showAuctionId,
                                boolean showCategory, boolean showRarity, int maximumLines) {
-    public enum Mode { COMPACT, DETAILED }
+    public enum Mode { MINI, COMPACT, DETAILED;
+        public Mode next() { return values()[(ordinal() + 1) % values().length]; } }
     public static final int CURRENT_VERSION = 2;
     public static ChatFlipSettings defaults() {
         return new ChatFlipSettings(CURRENT_VERSION, true, Mode.COMPACT, true, true, true, true, false, false, 4);

@@ -66,6 +66,7 @@ public final class QuickBuySettingsManager {
             Files.writeString(temp, GSON.toJson(value), StandardCharsets.UTF_8);
             try { Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
             catch (java.nio.file.AtomicMoveNotSupportedException ignored) { Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING); }
-        } catch (Exception error) { throw new IllegalStateException("Could not save quick-buy settings", error); }
+        } // These are changed from key presses, buttons and the tick loop: throwing here closed the game.
+        catch (Exception error) { LOGGER.warn("Settings are active but could not be written to {}: {}", path, error.toString()); }
     }
 }

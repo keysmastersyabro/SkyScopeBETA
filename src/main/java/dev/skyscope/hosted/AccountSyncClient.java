@@ -31,6 +31,8 @@ public final class AccountSyncClient implements AutoCloseable {
     private volatile long revision;
     private volatile String state="UNLINKED",profile="",lastError="";
     private volatile String lastApplied="";
+    /** Filters as the server last sent them, including website-only fields this mod does not know. */
+    private volatile JsonObject serverFilters=new JsonObject();
     public record Status(String state,String profile,long revision,String lastError){}
     public AccountSyncClient(BackendSettingsManager backend, Path path, Supplier<FlipSettings> current,
                              Consumer<FlipSettings> apply) {
@@ -60,19 +62,27 @@ public final class AccountSyncClient implements AutoCloseable {
             var mc=Minecraft.getInstance();String uuid=mc.getUser().getProfileId().toString(),name=mc.getUser().getName();
             JsonObject body=new JsonObject();body.addProperty("code",code);body.addProperty("minecraftUuid",uuid);body.addProperty("minecraftName",name);body.addProperty("clientVersion",clientVersion);
             var response=http.send(HttpRequest.newBuilder(api("/v1/account/link")).timeout(Duration.ofSeconds(10)).header("content-type","application/json").POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body))).build(),HttpResponse.BodyHandlers.ofString());
-            if(response.statusCode()!=200)throw new IllegalStateException("link rejected HTTP "+response.statusCode());
+            if(response.statusCode()!=200){state=token.isBlank()?"UNLINKED":"LINKED";result.accept(linkFailure(response.statusCode()));return;}
             JsonObject linked=GSON.fromJson(response.body(),JsonObject.class);
             if(linked==null||!linked.has("deviceToken"))throw new IllegalStateException("link_response_invalid");
             replaceDeviceToken(linked.get("deviceToken").getAsString());
             result.accept("Minecraft linked. Account filters will sync automatically.");
             poll();
-        }catch(Exception e){lastError=category(e,"link_failed");state="ERROR";result.accept("Link failed: "+lastError);}
+        }catch(Exception e){lastError=category(e,"link_failed");state="ERROR";result.accept("Could not reach SkyScope. Check your internet connection and try the code again.");}
     });}
+    static String linkFailure(int status) {
+        return switch (status) {
+            case 400, 404, 410 -> "That code is wrong or has expired. Get a new one on the SkyScope website (codes last 10 minutes).";
+            case 429 -> "Too many tries. Wait a few minutes, then use a new code.";
+            default -> "SkyScope could not link right now (error " + status + "). Try again in a minute.";
+        };
+    }
     private void poll(){if(token.isBlank())return;try{
         var response=http.send(HttpRequest.newBuilder(api("/v1/account/config")).timeout(Duration.ofSeconds(8)).header("Authorization","Bearer "+token).header("X-SkyScope-Version",clientVersion).GET().build(),HttpResponse.BodyHandlers.ofString());
         if(response.statusCode()==401){token="";save();state="REVOKED";return;}if(response.statusCode()!=200)throw new IllegalStateException("sync HTTP "+response.statusCode());
         JsonObject p=GSON.fromJson(response.body(),JsonObject.class).getAsJsonObject("profile");long next=p.get("revision").getAsLong();
-        FlipSettings server=fromAccountProfile(p.getAsJsonObject("filters"),current.get().validated());
+        serverFilters=p.has("filters")&&p.get("filters").isJsonObject()?p.getAsJsonObject("filters"):new JsonObject();
+        FlipSettings server=fromAccountProfile(serverFilters,current.get().validated());
         profile=p.get("name").getAsString();
         // Backend-match mode makes the account profile authoritative. When it is off,
         // leave the local filter file alone and never overwrite the server profile.
@@ -97,12 +107,21 @@ public final class AccountSyncClient implements AutoCloseable {
         state="SYNCED";lastError="";
     }catch(Exception e){state="RETRYING";lastError=category(e,"sync_failed");}}
     private void push(String local)throws Exception{
-        JsonObject body=new JsonObject();body.addProperty("revision",revision);body.add("filters",GSON.fromJson(local,JsonObject.class));
+        JsonObject body=new JsonObject();body.addProperty("revision",revision);body.add("filters",uploadFilters(serverFilters,GSON.fromJson(local,JsonObject.class)));
         var response=http.send(HttpRequest.newBuilder(api("/v1/account/config")).timeout(Duration.ofSeconds(8)).header("Authorization","Bearer "+token).header("content-type","application/json").PUT(HttpRequest.BodyPublishers.ofString(GSON.toJson(body))).build(),HttpResponse.BodyHandlers.ofString());
         // Someone else changed the profile first: keep the local edit pending; the next poll
         // (five seconds) learns the new revision and uploads it again.
         if(response.statusCode()==409){lastError="profile_changed_retrying";return;}if(response.statusCode()!=200)throw new IllegalStateException("push HTTP "+response.statusCode());
         JsonObject p=GSON.fromJson(response.body(),JsonObject.class).getAsJsonObject("profile");revision=p.get("revision").getAsLong();lastApplied=local;save();
+    }
+    /**
+     * The server replaces the whole filter document, so anything left out is erased. Sending only this mod's own
+     * fields deleted the item lists picked on the website; unknown fields are now sent back unchanged.
+     */
+    static JsonObject uploadFilters(JsonObject server, JsonObject local) {
+        JsonObject merged = server == null ? new JsonObject() : server.deepCopy();
+        local.entrySet().forEach(e -> merged.add(e.getKey(), e.getValue()));
+        return merged;
     }
     /**
      * Builds the local settings from an account profile. The account API stores only the delivery filters;

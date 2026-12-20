@@ -27,8 +27,8 @@ final class NextFlipTest {
     @Test void announcementHasAClickableOpenNextButton() {
         var message = NextFlip.announcement();
         assertTrue(message.getString().contains("Flips in 10 seconds"));
-        assertTrue(message.getString().contains("[Open next flip]"));
-        var button = message.getSiblings().getFirst();
+        assertTrue(message.getString().contains("[OPEN NEXT]"));
+        var button = message.getSiblings().getLast();
         assertTrue(button.getStyle().getClickEvent() instanceof net.minecraft.network.chat.ClickEvent.RunCommand run
                 && run.command().equals("/skyscope next"));
     }
